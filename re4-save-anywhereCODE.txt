@@ -1,0 +1,91 @@
+#define _CRT_SECURE_NO_WARNINGS
+#include <Windows.h>
+#include <Psapi.h>
+
+#pragma comment(lib, "Psapi.lib")
+#pragma comment(linker, "/export:DirectInput8Create=_DirectInput8Create_real@20,@1")
+
+HMODULE g_realDinput8 = nullptr;
+bool g_doSave = false;
+
+extern "C" HRESULT WINAPI DirectInput8Create_real(
+    HINSTANCE hinst, DWORD dwVersion, REFIID riidltf, LPVOID* ppvOut, LPUNKNOWN punkOuter)
+{
+    typedef HRESULT(WINAPI* fn)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+    fn real = (fn)GetProcAddress(g_realDinput8, "DirectInput8Create");
+    return real(hinst, dwVersion, riidltf, ppvOut, punkOuter);
+}
+
+typedef void(__cdecl* CardSave_Fn)(unsigned char terminal_no, unsigned char attr);
+
+void* FindPattern(HMODULE hModule, const char* pattern, const char* mask)
+{
+    MODULEINFO info = {};
+    GetModuleInformation(GetCurrentProcess(), hModule, &info, sizeof(info));
+
+    uintptr_t base = (uintptr_t)hModule;
+    size_t size = info.SizeOfImage;
+    size_t patLen = strlen(mask);
+
+    for (size_t i = 0; i < size - patLen; i++)
+    {
+        bool found = true;
+        for (size_t j = 0; j < patLen; j++)
+        {
+            if (mask[j] == 'x' && ((BYTE*)(base + i))[j] != (BYTE)pattern[j])
+            {
+                found = false;
+                break;
+            }
+        }
+        if (found)
+            return (void*)(base + i);
+    }
+    return nullptr;
+}
+
+DWORD WINAPI HotkeyThread(LPVOID lpParam)
+{
+    Sleep(5000);
+
+    HMODULE hGame = GetModuleHandleA("bio4.exe");
+
+    // Pattern de CardSave - funciona en 1.0.6 y 1.1.0
+    const char pattern[] = "\x55\x8B\xEC\x8A\x45\x0C\xA8\x02\x74\x0A\x8B\x0D\x00\x00\x00\x00\x83\x49\x04\x08";
+    const char mask[] = "xxxxxxxxxxxx????xxxx";
+
+    CardSave_Fn CardSave = (CardSave_Fn)FindPattern(hGame, pattern, mask);
+
+    while (true)
+    {
+        if (GetAsyncKeyState(VK_F5) & 1)
+            g_doSave = true;
+
+        if (g_doSave && CardSave != nullptr)
+        {
+            g_doSave = false;
+            __try
+            {
+                CardSave(0, 1);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        Sleep(100);
+    }
+    return 0;
+}
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
+{
+    if (ul_reason_for_call == DLL_PROCESS_ATTACH)
+    {
+        char path[MAX_PATH];
+        GetSystemDirectoryA(path, MAX_PATH);
+        strcat(path, "\\dinput8.dll");
+        g_realDinput8 = LoadLibraryA(path);
+
+        CreateThread(nullptr, 0, HotkeyThread, nullptr, 0, nullptr);
+    }
+    return TRUE;
+}
